@@ -11,6 +11,15 @@ from dailycheckin import CheckIn
 urllib3.disable_warnings()
 
 
+class CookieExpiredError(RuntimeError):
+    """Cookie 已失效或接口异常，需要重新导出并更新 Secret。
+
+    失败必须抛异常：外层 main() 只在异常时打 ❌ 并把原文写进 CI 日志。
+    旧版只取 error_msg 不判 error_code，Cookie 失效时 CI 照打 ✅，
+    失效与否只能靠 Bark 文本人工辨认。
+    """
+
+
 class SMZDM(CheckIn):
     name = "什么值得买"
 
@@ -36,6 +45,14 @@ class SMZDM(CheckIn):
         }
         html = requests.post(url=url, headers=headers, data=data)
         result = html.json()
+        if not (result.get("data") or {}).get("token"):
+            raise CookieExpiredError(
+                "什么值得买 robot_token 获取失败（error_code={}，error_msg={}），"
+                "Cookie 可能已失效，需重新导出 smzdm.com 的 Cookie "
+                "整串并更新 Secret".format(
+                    result.get("error_code"), result.get("error_msg")
+                )
+            )
         token = result["data"]["token"]
         return token
 
@@ -59,8 +76,7 @@ class SMZDM(CheckIn):
         }
         url = "https://user-api.smzdm.com/checkin"
         resp = requests.post(url=url, headers=headers, data=data)
-        error_msg = resp.json()["error_msg"]
-        return error_msg, data
+        return resp.json(), data
 
     def main(self):
         cookie = self.check_item.get("cookie")
@@ -71,8 +87,27 @@ class SMZDM(CheckIn):
             "User-Agent": "smzdm_android_V10.4.1 rv:841 (22021211RC;Android12;zh)smzdmapp",
         }
         token = self.robot_token(headers)
-        error_msg, data = self.sign(headers, token)
-        msg = [{"name": "签到结果", "value": error_msg}]
+        result, _ = self.sign(headers, token)
+        if str(result.get("error_code")) != "0":
+            raise CookieExpiredError(
+                "什么值得买签到异常（error_code={}，error_msg={}），"
+                "Cookie 可能已失效，需重新导出 smzdm.com 的 Cookie "
+                "整串并更新 Secret".format(
+                    result.get("error_code"), result.get("error_msg")
+                )
+            )
+        info = result.get("data") or {}
+        # 正常业务回显（含「已签到」）error_code 都是 '0'；is_signed_today
+        # 为 '1' 时展示确定状态，否则用 error_msg 原文兜底。
+        signed = str(info.get("is_signed_today")) == "1"
+        msg = [
+            {"name": "签到状态", "value": "已签到" if signed else result.get("error_msg")},
+            {"name": "连续签到", "value": "{} 天".format(info.get("daily_num"))},
+            {"name": "积分", "value": info.get("cpoints")},
+            {"name": "经验", "value": info.get("cexperience")},
+            {"name": "金币", "value": info.get("cgold")},
+            {"name": "碎银", "value": info.get("cprestige")},
+        ]
         msg = "\n".join([f"{one.get('name')}: {one.get('value')}" for one in msg])
         return msg
 
