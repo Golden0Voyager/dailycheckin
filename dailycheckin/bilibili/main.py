@@ -7,6 +7,15 @@ import requests
 from dailycheckin import CheckIn
 
 
+class CookieExpiredError(RuntimeError):
+    """Cookie 已失效，需要重新导出并更新 Secret。
+
+    失败必须抛异常：外层 main() 只在异常时打 ❌ 并把原文写进 CI 日志。
+    旧版在 isLogin=False 时整个签到块被跳过，main() 隐式返回 None，
+    外层照打 ✅ 且 Bark 只推一个「None」，CI 与巡检关键字都扫不到。
+    """
+
+
 class BiliBili(CheckIn):
     name = "Bilibili"
 
@@ -311,6 +320,11 @@ class BiliBili(CheckIn):
         )
         success_count = 0
         uname, uid, is_login, coin, vip_type, current_exp = self.get_nav(session=session)
+        if not is_login:
+            raise CookieExpiredError(
+                "Bilibili Cookie 已失效（nav 接口 isLogin=false），"
+                "需重新导出 bilibili.com 的 Cookie 整串并更新 Secret"
+            )
         if is_login:
             manhua_msg = self.manga_sign(session=session)
             live_msg = self.live_sign(session=session)
