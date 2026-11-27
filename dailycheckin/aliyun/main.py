@@ -9,6 +9,15 @@ from dailycheckin import CheckIn
 urllib3.disable_warnings()
 
 
+class AuthExpiredError(RuntimeError):
+    """refresh_token 已失效，需要重新获取并更新 Secret。
+
+    失败必须抛异常而不是返回字符串：外层 main() 只在异常时打 ❌ 并把
+    原文写进 CI 日志。若像旧版那样返回「token 过期」字符串，外层会照打
+    ✅✅✅✅✅，失败信息只进 Bark，CI 日志和巡检关键字都扫不到。
+    """
+
+
 class AliYun(CheckIn):
     name = "阿里云盘"
 
@@ -58,12 +67,26 @@ class AliYun(CheckIn):
                         ]
 
                     return msg
+            # 月末最后一天签完后整月无 miss，旧版在这里返回 None，
+            # 外层 join(None) 抛出难懂的 TypeError；显式返回正常消息。
+            return [
+                {
+                    "name": "累计签到",
+                    "value": result["result"]["signInCount"],
+                },
+                {"name": "阿里云盘", "value": "今日已签到，本月已全部签完"},
+            ]
 
     def main(self):
         refresh_token = self.check_item.get("refresh_token")
         access_token = self.update_token(refresh_token)
         if not access_token:
-            return [{"name": "阿里云盘", "value": "token 过期"}]
+            raise AuthExpiredError(
+                "阿里云盘 token 过期：refresh_token 已失效，"
+                "需访问 www.alipan.com → Console 执行 "
+                "JSON.parse(localStorage.getItem('token')).refresh_token "
+                "重新获取并更新 Secret"
+            )
         msg = self.sign(access_token)
         msg = "\n".join([f"{one.get('name')}: {one.get('value')}" for one in msg])
         return msg
